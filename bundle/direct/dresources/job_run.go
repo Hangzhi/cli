@@ -40,12 +40,11 @@ func (s JobRunState) MarshalJSON() ([]byte, error) {
 type JobRunRemote struct {
 	jobs.RunNow
 
-	RunId   int64          `json:"run_id,omitempty"`
-	RunName string         `json:"run_name,omitempty"`
-	State   *jobs.RunState `json:"state,omitempty"`
-	// Normalized by workspaceurls.JobRunPageURL so it resolves for non-admins too.
-	RunPageUrl string       `json:"run_page_url,omitempty"`
-	RunType    jobs.RunType `json:"run_type,omitempty"`
+	RunId      int64          `json:"run_id,omitempty"`
+	RunName    string         `json:"run_name,omitempty"`
+	State      *jobs.RunState `json:"state,omitempty"`
+	RunPageUrl string         `json:"run_page_url,omitempty"`
+	RunType    jobs.RunType   `json:"run_type,omitempty"`
 }
 
 // Custom marshaler needed because embedded RunNow's MarshalJSON would otherwise
@@ -77,7 +76,7 @@ func (*ResourceJobRun) PrepareState(input *resources.JobRun) *JobRunState {
 // makeJobRunRemote maps the GetRun response into the RunNow-shaped remote: GET
 // nests the params under overriding_parameters and returns job_parameters as a
 // list, so both are flattened back into RunNow.
-func makeJobRunRemote(ctx context.Context, run *jobs.Run) *JobRunRemote {
+func makeJobRunRemote(run *jobs.Run) *JobRunRemote {
 	var overriding jobs.RunParameters
 	if run.OverridingParameters != nil {
 		overriding = *run.OverridingParameters
@@ -112,7 +111,7 @@ func makeJobRunRemote(ctx context.Context, run *jobs.Run) *JobRunRemote {
 		RunId:      run.RunId,
 		RunName:    run.RunName,
 		State:      run.State,
-		RunPageUrl: workspaceurls.JobRunPageURL(ctx, run.RunPageUrl),
+		RunPageUrl: workspaceurls.JobRunPageURL(run.RunPageUrl),
 		RunType:    run.RunType,
 	}
 }
@@ -132,7 +131,7 @@ func (r *ResourceJobRun) DoRead(ctx context.Context, id string) (*JobRunRemote, 
 	if err != nil {
 		return nil, err
 	}
-	return makeJobRunRemote(ctx, run), nil
+	return makeJobRunRemote(run), nil
 }
 
 // RemapState extracts the embedded RunNow as the state used for diffing.
@@ -170,14 +169,14 @@ func (r *ResourceJobRun) WaitAfterCreate(ctx context.Context, id string, _ *JobR
 	if err != nil {
 		// The wait can end with the run still going (timeout, interrupt), so link
 		// the run page.
-		return nil, fmt.Errorf("%w%s", err, runPageLine(ctx, pageURL))
+		return nil, fmt.Errorf("%w%s", err, runPageLine(pageURL))
 	}
-	// FAILED, TIMEDOUT, CANCELED, SUCCESS_WITH_FAILURES and SKIPPED all fail the
-	// deploy; the waiter already errored on INTERNAL_ERROR and on timeout.
+	// The waiter already errored on INTERNAL_ERROR and on its timeout, so only the
+	// terminal results are left to reject.
 	if run.State.ResultState != jobs.RunResultStateSuccess {
 		return nil, r.runFailedError(ctx, run)
 	}
-	return makeJobRunRemote(ctx, run), nil
+	return makeJobRunRemote(run), nil
 }
 
 // runFailedError reports why the run did not succeed, naming each failed task
@@ -199,7 +198,7 @@ func (r *ResourceJobRun) runFailedError(ctx context.Context, run *jobs.Run) erro
 			fmt.Fprintf(&msg, "\ntask %q: %s", task.TaskKey, r.taskError(ctx, task))
 		}
 	}
-	msg.WriteString(runPageLine(ctx, run.RunPageUrl))
+	msg.WriteString(runPageLine(run.RunPageUrl))
 	return errors.New(msg.String())
 }
 
@@ -230,11 +229,11 @@ func (r *ResourceJobRun) taskError(ctx context.Context, task jobs.RunTask) strin
 	return cmp.Or(reported, task.State.StateMessage, string(task.State.ResultState), string(task.State.LifeCycleState))
 }
 
-func runPageLine(ctx context.Context, rawURL string) string {
+func runPageLine(rawURL string) string {
 	if rawURL == "" {
 		return ""
 	}
-	return "\nrun page: " + workspaceurls.JobRunPageURL(ctx, rawURL)
+	return "\nrun page: " + workspaceurls.JobRunPageURL(rawURL)
 }
 
 // logRunProgress mirrors `bundle run`: the run page URL once, then each state change.
@@ -244,7 +243,7 @@ func logRunProgress(ctx context.Context, run *jobs.Run, tracker *progress.JobSta
 		return
 	}
 	if first && run.RunPageUrl != "" {
-		logRunLine(ctx, run.RunId, "Run URL: "+workspaceurls.JobRunPageURL(ctx, run.RunPageUrl))
+		logRunLine(ctx, run.RunId, "Run URL: "+workspaceurls.JobRunPageURL(run.RunPageUrl))
 	}
 	logRunLine(ctx, run.RunId, event.String())
 }
