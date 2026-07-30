@@ -120,6 +120,11 @@ var serverSideDefaults = map[string]any{
 	// modified-remotely detection), so configsync cannot rely on the plan's Skip
 	// action and must exclude the field explicitly.
 	"resources.dashboards.*.etag": alwaysSkip,
+	// published and published_etag are internal state fields (not part of the user
+	// config): published_etag tracks the last successfully published draft etag and
+	// can produce a plan Update via OverrideChangeDesc, so exclude both from configsync.
+	"resources.dashboards.*.published":      alwaysSkip,
+	"resources.dashboards.*.published_etag": alwaysSkip,
 }
 
 // shouldSkipField checks if a field should be skipped in change detection.

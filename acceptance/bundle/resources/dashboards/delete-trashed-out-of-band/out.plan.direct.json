@@ -21,6 +21,11 @@
           "action": "update",
           "reason": "custom",
           "old": "[ETAG]"
+        },
+        "published_etag": {
+          "action": "update",
+          "reason": "custom",
+          "old": "[ETAG]"
         }
       }
     }

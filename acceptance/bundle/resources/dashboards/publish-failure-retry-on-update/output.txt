@@ -38,20 +38,25 @@ Exit code: 1
 }
 
 >>> [CLI] bundle plan -o json
-Warning: dashboard "dashboard1" has been modified remotely
-  at resources.dashboards.dashboard1
-  in databricks.yml:7:7
+{
+  "action": "update",
+  "old": "(not published)",
+  "remote": "[NUMID]"
+}
 
-This dashboard has been modified remotely since the last bundle deployment.
-These modifications are untracked and will be overwritten on deploy.
+>>> [CLI] bundle deploy
+Uploading bundle files to /Workspace/Users/[USERNAME]/.bundle/publish-failure-retry-on-update/default/files...
+Deploying resources...
+Updating deployment state...
+Deployment complete!
 
-Make sure that the local dashboard definition matches what you intend to deploy
-before proceeding with the deployment.
-
-To overwrite the remote changes with your local version, use --force.
-The remote modifications will be lost.
-
-null
+>>> [CLI] bundle plan -o json
+{
+  "action": "skip",
+  "reason": "custom",
+  "old": "[NUMID]",
+  "remote": "[NUMID]"
+}
 
 >>> [CLI] bundle destroy --auto-approve
 The following resources will be deleted:

@@ -565,6 +565,7 @@ resources.dashboards.*.modified_status	string	INPUT
 resources.dashboards.*.parent_path	string	ALL
 resources.dashboards.*.path	string	ALL
 resources.dashboards.*.published	bool	REMOTE	STATE
+resources.dashboards.*.published_etag	string	REMOTE	STATE
 resources.dashboards.*.serialized_dashboard	any	ALL
 resources.dashboards.*.update_time	string	ALL
 resources.dashboards.*.url	string	INPUT

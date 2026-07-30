@@ -28,8 +28,12 @@ errcode trace $CLI bundle deploy
 # (POST /api/2.0/lakeview/dashboards): the existing dashboard was updated in place.
 print_requests.py //lakeview/dashboards
 
-# Plan shows "modified remotely": state still holds the pre-PATCH etag; the PATCH bumped
-# the remote etag, so the next plan sees an etag mismatch and blocks with a warning.
-# The published field is not shown as a pending change (null) because the "modified
-# remotely" guard takes precedence.
-trace $CLI bundle plan -o json | jq '.plan["resources.dashboards.dashboard1"].changes.published'
+# State honestly holds the post-PATCH etag (matches remote), so there is no "modified
+# remotely" warning. The failed publish left published_etag=(not published), so the plan
+# shows a pending publish via the published_etag change (publish owed).
+trace $CLI bundle plan -o json | jq '.plan["resources.dashboards.dashboard1"].changes.published_etag'
+
+# A plain re-deploy (no --force) recovers: it re-runs the publish and clears the pending
+# state. Confirm the follow-up plan is a no-op.
+trace $CLI bundle deploy
+trace $CLI bundle plan -o json | jq '.plan["resources.dashboards.dashboard1"].changes.published_etag'

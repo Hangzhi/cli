@@ -1,0 +1,13 @@
+# Verifies backward compatibility of the published_etag state field: a state file
+# written by an older CLI (which has no published_etag) must not cause a spurious
+# republish/drift after upgrading.
+bundle:
+  name: dashboard-legacy-published-etag-$UNIQUE_NAME
+
+resources:
+  dashboards:
+    dashboard1:
+      display_name: $DASHBOARD_DISPLAY_NAME
+      warehouse_id: $TEST_DEFAULT_WAREHOUSE_ID
+      file_path: "sample-dashboard.lvdash.json"
+      parent_path: /Users/$CURRENT_USER_NAME

@@ -16,6 +16,7 @@
         "parent_path": "/Workspace/Users/[USERNAME]",
         "path": "/Users/[USERNAME]/test bundle-deploy-dashboard [UUID].lvdash.json",
         "published": true,
+        "published_etag": "[ETAG]",
         "serialized_dashboard": "{}\n",
         "update_time": "[TIMESTAMP]",
         "warehouse_id": "[TEST_DEFAULT_WAREHOUSE_ID]"
@@ -46,6 +47,12 @@
           "action": "skip",
           "reason": "spec:output_only",
           "remote": "/Users/[USERNAME]/test bundle-deploy-dashboard [UUID].lvdash.json"
+        },
+        "published_etag": {
+          "action": "skip",
+          "reason": "custom",
+          "old": "[ETAG]",
+          "remote": "[ETAG]"
         },
         "serialized_dashboard": {
           "action": "skip",

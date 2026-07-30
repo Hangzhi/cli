@@ -1,0 +1,30 @@
+DASHBOARD_DISPLAY_NAME="test bundle-legacy-published-etag $(uuid)"
+if [ -z "$CLOUD_ENV" ]; then
+    export TEST_DEFAULT_WAREHOUSE_ID="warehouse-1234"
+    echo "warehouse-1234:TEST_DEFAULT_WAREHOUSE_ID" >> ACC_REPLS
+fi
+
+export DASHBOARD_DISPLAY_NAME
+envsubst < databricks.yml.tmpl > databricks.yml
+
+cleanup() {
+    trace $CLI bundle destroy --auto-approve
+}
+trap cleanup EXIT
+
+# Deploy normally: the dashboard is created and published, so state carries a real
+# published_etag equal to the draft etag.
+trace $CLI bundle deploy
+
+# Simulate a state file written by an older CLI that predates published_etag: drop the
+# field from the persisted state. An absent published_etag must be excluded from
+# planning (fall back to the published bool), so this must NOT cause drift.
+STATE=.databricks/bundle/default/resources.json
+jq 'del(.state["resources.dashboards.dashboard1"].state.published_etag)' "$STATE" > "$STATE.tmp"
+mv "$STATE.tmp" "$STATE"
+trace print_state.py | grep -E "published" || echo "no published_etag in state (as expected for legacy)"
+
+# Plan and deploy must be no-ops: absent published_etag is ignored.
+trace $CLI bundle plan
+trace $CLI bundle deploy
+trace $CLI bundle plan

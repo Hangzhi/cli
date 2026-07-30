@@ -24,9 +24,33 @@ type ResourceDashboard struct {
 	client *databricks.WorkspaceClient
 }
 
+// publishedEtagNever is the sentinel stored in PublishedEtag when the dashboard
+// has never been successfully published. It is distinct from an absent/empty
+// PublishedEtag (written by an older CLI that predates the field): the sentinel
+// participates in diffing (desired is a real etag, so a publish is owed), while
+// an empty value is excluded from planning so upgrading the CLI does not force a
+// spurious republish.
+const publishedEtagNever = "(not published)"
+
 type DashboardState struct {
 	resources.DashboardConfig
+	// Published mirrors whether GetPublished succeeds. It is kept for backward
+	// compatibility with older CLI versions reading this state, but it is NOT used
+	// for planning: once a dashboard is published, GetPublished keeps returning the
+	// previous revision even after the draft is updated, so Published cannot detect
+	// stale published content. PublishedEtag is the signal used for planning.
 	Published bool `json:"published"`
+
+	// PublishedEtag records the draft etag that was in effect when the dashboard was
+	// last successfully published. It is written by us (never read from remote: the
+	// published API exposes no etag), and only assigned after a publish succeeds. When
+	// it differs from the current draft etag, a publish is owed and the planner forces
+	// an Update. See OverrideChangeDesc for the exact comparison.
+	//
+	// Limitation: this detects a publish that we failed to complete, not drift from an
+	// out-of-band republish done in the UI (that would need a published-side revision id
+	// the API does not expose).
+	PublishedEtag string `json:"published_etag,omitempty"`
 }
 
 // We need these dummy methiods otherwise custom marshaller from DashboardConfig takes over and ignores Published field
@@ -60,6 +84,10 @@ func (*ResourceDashboard) PrepareState(input *resources.Dashboard) *DashboardSta
 	return &DashboardState{
 		DashboardConfig: input.DashboardConfig,
 		Published:       true,
+		// PublishedEtag is not a user-configurable field; it is written to state only
+		// after a successful publish. OverrideChangeDesc ignores the desired (New) value
+		// and compares the stored value against the current draft etag instead.
+		PublishedEtag: "",
 	}
 }
 
@@ -102,7 +130,8 @@ func (r *ResourceDashboard) RemapState(state *DashboardState) *DashboardState {
 			Path:           state.Path,
 			UpdateTime:     state.UpdateTime,
 		},
-		Published: state.Published,
+		Published:     state.Published,
+		PublishedEtag: state.PublishedEtag,
 	}
 }
 
@@ -143,6 +172,17 @@ func (r *ResourceDashboard) DoRead(ctx context.Context, id string) (*DashboardSt
 	// Determine if the dashboard is published
 	published := publishedErr == nil
 
+	// The published API exposes no etag, so we cannot know which draft revision is
+	// actually published. As a best effort, report the current draft etag when the
+	// dashboard is published (so a correctly-deployed dashboard shows no diff), and
+	// the "never published" sentinel otherwise. OverrideChangeDesc does not trust this
+	// value directly — it uses Published and Etag from this remote state — but it
+	// still drives the diff entry that makes OverrideChangeDesc run.
+	publishedEtag := publishedEtagNever
+	if published {
+		publishedEtag = dashboard.Etag
+	}
+
 	forceSendFields := utils.FilterFields[DashboardState](dashboard.ForceSendFields)
 	// EmbedCredentials must always be included in ForceSendFields to ensure it's serialized
 	// even when false (zero value).
@@ -176,7 +216,8 @@ func (r *ResourceDashboard) DoRead(ctx context.Context, id string) (*DashboardSt
 
 			EmbedCredentials: embedCredentials,
 		},
-		Published: published,
+		Published:     published,
+		PublishedEtag: publishedEtag,
 	}, nil
 }
 
@@ -227,7 +268,7 @@ func (r *ResourceDashboard) publishDashboard(ctx context.Context, id string, con
 	})
 }
 
-func responseToState(createOrUpdateResp *dashboards.Dashboard, publishResp *dashboards.PublishedDashboard, serializedDashboard string, published bool) *DashboardState {
+func responseToState(createOrUpdateResp *dashboards.Dashboard, publishResp *dashboards.PublishedDashboard, serializedDashboard string, published bool, publishedEtag string) *DashboardState {
 	forceSendFields := utils.FilterFields[DashboardState](createOrUpdateResp.ForceSendFields)
 	// EmbedCredentials must always be included in ForceSendFields to ensure it's serialized
 	// even when false (zero value).
@@ -260,7 +301,8 @@ func responseToState(createOrUpdateResp *dashboards.Dashboard, publishResp *dash
 
 			EmbedCredentials: embedCredentials,
 		},
-		Published: published,
+		Published:     published,
+		PublishedEtag: publishedEtag,
 	}
 }
 
@@ -299,8 +341,11 @@ func (r *ResourceDashboard) DoCreate(ctx context.Context, engine *StateSaver, co
 
 	// Persist the etag in state.
 	config.Etag = createResp.Etag
-	// Save with Published=false: draft exists, publish not yet done. Ensures the
-	// planner sees a real diff (false→true) if publish is interrupted.
+	// Save before publishing with PublishedEtag=(not published) and Published=false:
+	// the draft exists but publish has not happened yet. If publish is interrupted, the
+	// next plan sees PublishedEtag != etag (sentinel vs the draft etag) and re-publishes
+	// on a plain deploy. Published=false is kept only for backward compatibility.
+	config.PublishedEtag = publishedEtagNever
 	SaveStateWith(ctx, engine, createResp.DashboardId, config, &config.Published, false)
 
 	var publishResp *dashboards.PublishedDashboard
@@ -312,10 +357,13 @@ func (r *ResourceDashboard) DoCreate(ctx context.Context, engine *StateSaver, co
 		}
 	}
 
-	return createResp.DashboardId, responseToState(createResp, publishResp, dashboard.SerializedDashboard, config.Published), nil
+	// Publish succeeded: record the draft etag we published so the next plan sees no diff.
+	config.PublishedEtag = createResp.Etag
+
+	return createResp.DashboardId, responseToState(createResp, publishResp, dashboard.SerializedDashboard, config.Published, config.PublishedEtag), nil
 }
 
-func (r *ResourceDashboard) DoUpdate(ctx context.Context, _ *StateSaver, id string, config *DashboardState, _ *PlanEntry) (*DashboardState, error) {
+func (r *ResourceDashboard) DoUpdate(ctx context.Context, engine *StateSaver, id string, config *DashboardState, _ *PlanEntry) (*DashboardState, error) {
 	dashboard, err := prepareDashboardRequest(config)
 	if err != nil {
 		return nil, err
@@ -335,14 +383,15 @@ func (r *ResourceDashboard) DoUpdate(ctx context.Context, _ *StateSaver, id stri
 		return nil, err
 	}
 
-	// Persist the etag in state.
-	// Note: we intentionally do NOT save state here with Published=false before
-	// publishing. If we did, and publish fails, the next plan would see
-	// remote.Published=true == desired=true and skip (remote_already_set), making
-	// the stale published content permanently unrecoverable, even with --force.
-	// By not saving, state retains the pre-update etag; the next plan detects the
-	// etag mismatch as "modified remotely" and blocks — recoverable with --force.
+	// Persist the new draft etag before publishing, and mark the publish as owed
+	// (PublishedEtag=(not published)): the PATCH bumped the draft etag, so the
+	// previously-published content is now stale. If publish fails, the next plan sees
+	// PublishedEtag != etag and re-publishes on a plain deploy (no --force needed).
+	// PublishedEtag, not the draft etag, is what makes this recoverable: the draft etag
+	// in state matches remote, so CheckDashboardsModifiedRemotely does not fire.
 	config.Etag = updateResp.Etag
+	config.PublishedEtag = publishedEtagNever
+	engine.SaveState(ctx, id, config)
 
 	var publishResp *dashboards.PublishedDashboard
 	// Note, today config.Published is always true (we do not have this field in input config).
@@ -353,7 +402,10 @@ func (r *ResourceDashboard) DoUpdate(ctx context.Context, _ *StateSaver, id stri
 		}
 	}
 
-	return responseToState(updateResp, publishResp, dashboard.SerializedDashboard, config.Published), nil
+	// Publish succeeded: record the draft etag we published.
+	config.PublishedEtag = updateResp.Etag
+
+	return responseToState(updateResp, publishResp, dashboard.SerializedDashboard, config.Published, config.PublishedEtag), nil
 }
 
 func (r *ResourceDashboard) DoDelete(ctx context.Context, id string, _ *DashboardState) error {
@@ -362,7 +414,7 @@ func (r *ResourceDashboard) DoDelete(ctx context.Context, id string, _ *Dashboar
 	})
 }
 
-func (r *ResourceDashboard) OverrideChangeDesc(_ context.Context, path *structpath.PathNode, change *ChangeDesc, _ *DashboardState) error {
+func (r *ResourceDashboard) OverrideChangeDesc(_ context.Context, path *structpath.PathNode, change *ChangeDesc, remoteState *DashboardState) error {
 	switch path.String() {
 	case "etag":
 		// change.New is always nil for etag because it's not present in the config
@@ -370,6 +422,26 @@ func (r *ResourceDashboard) OverrideChangeDesc(_ context.Context, path *structpa
 		if change.Old == change.Remote {
 			change.Action = deployplan.Skip
 		} else {
+			change.Action = deployplan.Update
+		}
+	case "published_etag":
+		// published_etag is written by us and never present in config, so change.New
+		// is always empty. It records the draft etag that was last successfully
+		// published; a publish is owed whenever it does not match the current draft.
+		//
+		// An empty stored value means the state was written by an older CLI that
+		// predates this field: exclude it from planning (fall back to Published) so
+		// upgrading does not force a spurious republish.
+		stored, _ := change.Old.(string)
+		switch {
+		case stored == "":
+			change.Action = deployplan.Skip
+			change.Reason = deployplan.ReasonMissingInRemote
+		case remoteState != nil && remoteState.Published && stored == remoteState.Etag:
+			// The published content matches the current draft: nothing to do.
+			change.Action = deployplan.Skip
+		default:
+			// Never published, or the draft advanced past what we published: publish owed.
 			change.Action = deployplan.Update
 		}
 	}

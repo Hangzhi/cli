@@ -26,6 +26,7 @@
         "parent_path": "/Workspace/Users/[USERNAME]/.bundle/unpublish-out-of-band-[UNIQUE_NAME]/default/resources",
         "path": "/Users/[USERNAME]/.bundle/unpublish-out-of-band-[UNIQUE_NAME]/default/resources/test bundle-deploy-dashboard [UNIQUE_NAME].lvdash.json",
         "published": false,
+        "published_etag": "(not published)",
         "serialized_dashboard": "{\"pages\":[{\"displayName\":\"Test Dashboard\",\"name\":\"test-page\",\"pageType\":\"PAGE_TYPE_CANVAS\"}]}",
         "update_time": "[TIMESTAMP]",
         "warehouse_id": "[TEST_DEFAULT_WAREHOUSE_ID]"
@@ -62,6 +63,11 @@
           "old": true,
           "new": true,
           "remote": false
+        },
+        "published_etag": {
+          "action": "update",
+          "old": "[ETAG]",
+          "remote": "(not published)"
         },
         "serialized_dashboard": {
           "action": "skip",

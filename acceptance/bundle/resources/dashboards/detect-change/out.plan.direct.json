@@ -26,6 +26,7 @@
         "parent_path": "/Workspace/Users/[USERNAME]/.bundle/[UNIQUE_NAME]/resources",
         "path": "/Users/[USERNAME]/.bundle/[UNIQUE_NAME]/resources/test-dashboard-[UNIQUE_NAME].lvdash.json",
         "published": true,
+        "published_etag": "[ETAG_2]",
         "serialized_dashboard": "{}\n",
         "update_time": "[TIMESTAMP]",
         "warehouse_id": "[TEST_DEFAULT_WAREHOUSE_ID]"
@@ -55,6 +56,11 @@
           "action": "skip",
           "reason": "spec:output_only",
           "remote": "/Users/[USERNAME]/.bundle/[UNIQUE_NAME]/resources/test-dashboard-[UNIQUE_NAME].lvdash.json"
+        },
+        "published_etag": {
+          "action": "update",
+          "old": "[ETAG_1]",
+          "remote": "[ETAG_2]"
         },
         "serialized_dashboard": {
           "action": "skip",
