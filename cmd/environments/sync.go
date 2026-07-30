@@ -3,7 +3,9 @@ package environments
 import (
 	"context"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"syscall"
 
 	"github.com/databricks/cli/cmd/root"
 	"github.com/databricks/cli/libs/cmdctx"
@@ -64,7 +66,12 @@ func addComputeFlags(cmd *cobra.Command) {
 
 // runPipeline builds and runs the setup-local Pipeline.
 func runPipeline(cmd *cobra.Command) error {
-	ctx := cmd.Context()
+	// The CLI root doesn't cancel ctx on signals, so handle them here: SIGINT
+	// (Ctrl-C) and SIGTERM (how a supervisor, CI timeout, or VS Code stops the
+	// child) cancel ctx, which propagates to the uv subprocesses the pipeline
+	// spawns so they are reaped instead of orphaned mid-provision.
+	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 
 	cluster, _ := cmd.Flags().GetString("cluster-id")
 	clusterName, _ := cmd.Flags().GetString("cluster-name")
