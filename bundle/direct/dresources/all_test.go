@@ -966,7 +966,11 @@ func testCRUD(t *testing.T, group string, adapter *Adapter, client *databricks.W
 	newState, err := adapter.PrepareState(inputConfig)
 	require.NoError(t, err, "PrepareState failed")
 
-	ctx := t.Context()
+	// Stand in for the framework, which always attaches a create identity.
+	ctx := WithCreateIdentity(t.Context(), CreateIdentity{
+		Deployment:  "/Workspace/Users/user@example.com/.bundle/test/default",
+		ResourceKey: "resources." + group + ".test",
+	})
 
 	// initial DoRead() cannot find the resource
 	remote, err := adapter.DoRead(ctx, "1234")
@@ -1079,7 +1083,9 @@ func testCRUD(t *testing.T, group string, adapter *Adapter, client *databricks.W
 		require.NoError(t, err)
 	}
 
-	deleteIsNoop := strings.HasSuffix(group, "permissions") || strings.HasSuffix(group, "grants")
+	// job_runs, like permissions/grants, has a noop DoDelete: a run is immutable
+	// history left in place, so DoRead still finds it after delete.
+	deleteIsNoop := strings.HasSuffix(group, "permissions") || strings.HasSuffix(group, "grants") || group == "job_runs"
 	// Apps DoDelete is fire-and-forget: the API returns success while the app
 	// sits in DELETING state for up to ~20 minutes before the record is removed.
 	// A GET on the DELETING app returns the app, not 404 -- the testserver

@@ -14,11 +14,16 @@ import (
 )
 
 // JobRun is the bundle config for a triggered job run, described by the same
-// fields as the Jobs RunNow request (embedded). It re-triggers only when its own
-// config changes, not when the targeted job (stable job_id) changes.
+// fields as the Jobs RunNow request (embedded). It re-triggers when its own
+// config changes or when the workspace no longer has the tracked run, not when
+// the targeted job (stable job_id) changes.
 type JobRun struct {
 	BaseResource
 	jobs.RunNow
+
+	// RerunToken feeds the computed idempotency_token: set a new value to re-run a
+	// configuration that already ran.
+	RerunToken string `json:"rerun_token,omitempty"`
 
 	// ResolvedJobID holds the run's job_id loaded from state, used only to build
 	// the run URL. Keeping it separate from RunNow.JobId (a ${resources.jobs.*.id}

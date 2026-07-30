@@ -1,0 +1,65 @@
+
+=== deploy triggers the first run
+>>> [CLI] bundle deploy
+Uploading bundle files to /Workspace/Users/[USERNAME]/.bundle/job-runs-rerun/default/files...
+Deploying resources...
+job run [MY_RUN_ID]: Run URL: [DATABRICKS_URL]/jobs/[NUMID]/runs/[MY_RUN_ID]?o=[NUMID]
+job run [MY_RUN_ID]: [TIMESTAMP] "my-job" TERMINATED SUCCESS
+Updating deployment state...
+Deployment complete!
+
+>>> read_id.py my_run
+[MY_RUN_ID]
+
+=== redeploy with identical config is a no-op: the run is reused, no new run-now
+>>> [CLI] bundle plan -o json
+"skip"
+
+>>> [CLI] bundle deploy
+Uploading bundle files to /Workspace/Users/[USERNAME]/.bundle/job-runs-rerun/default/files...
+Deploying resources...
+Updating deployment state...
+Deployment complete!
+
+=== bump rerun_token v1 -> v2: the config changed, so a fresh, different run is triggered
+>>> update_file.py databricks.yml rerun_token: v1 rerun_token: v2
+
+>>> [CLI] bundle deploy
+Uploading bundle files to /Workspace/Users/[USERNAME]/.bundle/job-runs-rerun/default/files...
+Deploying resources...
+job run [MY_RUN_ID_2]: Run URL: [DATABRICKS_URL]/jobs/[NUMID]/runs/[MY_RUN_ID_2]?o=[NUMID]
+job run [MY_RUN_ID_2]: [TIMESTAMP] "my-job" TERMINATED SUCCESS
+Updating deployment state...
+Deployment complete!
+
+>>> read_id.py my_run
+[MY_RUN_ID_2]
+
+=== run-now was issued exactly twice (initial + bump); rerun_token itself is never sent to the API
+>>> print_requests.py //jobs/run-now
+{
+  "method": "POST",
+  "path": "/api/2.2/jobs/run-now",
+  "body": {
+    "idempotency_token": "[IDEMPOTENCY_TOKEN][0]",
+    "job_id": [NUMID]
+  }
+}
+{
+  "method": "POST",
+  "path": "/api/2.2/jobs/run-now",
+  "body": {
+    "idempotency_token": "[IDEMPOTENCY_TOKEN][1]",
+    "job_id": [NUMID]
+  }
+}
+
+>>> [CLI] bundle destroy --auto-approve
+The following resources will be deleted:
+  delete resources.job_runs.my_run
+  delete resources.jobs.my_job
+
+All files and directories at the following location will be deleted: /Workspace/Users/[USERNAME]/.bundle/job-runs-rerun/default
+
+Deleting files...
+Destroy complete!

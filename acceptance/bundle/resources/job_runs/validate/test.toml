@@ -1,0 +1,2 @@
+# This test never reaches the API, so the recorded requests are noise.
+RecordRequests = false

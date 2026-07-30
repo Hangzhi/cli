@@ -1232,6 +1232,10 @@
                         "description": "The queue settings of the run.",
                         "$ref": "#/$defs/github.com/databricks/databricks-sdk-go/service/jobs.QueueSettings"
                       },
+                      "rerun_token": {
+                        "description": "An arbitrary token that forces a new run when its value changes. Leave it unset for normal deploys; change it to re-run a configuration that already ran. Each distinct value maps to one run for about 60 days, so restoring a previous value within that window rejoins the run it originally triggered instead of starting a new one.",
+                        "$ref": "#/$defs/string"
+                      },
                       "spark_submit_params": {
                         "description": "[Private Preview] A list of parameters for jobs with spark submit task, for example `\"spark_submit_params\": [\"--class\", \"org.apache.spark.examples.SparkPi\"]`.\nThe parameters are passed to spark-submit script as command-line parameters. If specified upon `run-now`, it would overwrite the\nparameters specified in job setting. The JSON representation of this field (for example `{\"python_params\":[\"john doe\",\"35\"]}`)\ncannot exceed 10,000 bytes.\n\n⚠ **Deprecation note** Use [job parameters](https://docs.databricks.com/jobs/job-parameters.html#job-parameter-pushdown) to pass information down to tasks.\n\nImportant\n\nThese parameters accept only Latin characters (ASCII character set). Using non-ASCII characters returns an error.\nExamples of invalid, non-ASCII characters are Chinese, Japanese kanjis, and emojis.",
                         "$ref": "#/$defs/slice/string",
@@ -3228,7 +3232,7 @@
                       "markdownDescription": "The instance pool definitions for the bundle, where each key is the name of the instance pool. See [instance_pools](https://docs.databricks.com/dev-tools/bundles/resources.html#instance_pools)."
                     },
                     "job_runs": {
-                      "description": "The job run definitions for the bundle, where each key is the name of the job run. Each job run triggers a run of an existing job as part of bundle deployment.\n\nThe deployment waits for the run to finish and fails if it does not succeed, so other resources can reference the run's outcome, for example `${resources.job_runs.\u003cname\u003e.state.result_state}`. A run that did not succeed is still recorded, so an unchanged configuration is not run again.",
+                      "description": "The job run definitions for the bundle, where each key is the name of the job run. Each job run triggers a run of an existing job as part of bundle deployment.\n\nThe deployment waits for the run to finish and fails if it does not succeed, so other resources can reference the run's outcome, for example `${resources.job_runs.\u003cname\u003e.state.result_state}`. A run that did not succeed is still recorded, so change `rerun_token` to try the same configuration again.\n\nA run is triggered once per configuration and is then tracked by its id. If the workspace no longer has that run, which happens once it ages out of run history after about 60 days, the next deployment triggers a fresh run of the same configuration. Avoid `job_runs` for a job that must run exactly once ever.",
                       "$ref": "#/$defs/map/github.com/databricks/cli/bundle/config/resources.JobRun"
                     },
                     "jobs": {

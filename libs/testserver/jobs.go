@@ -354,6 +354,20 @@ func (s *FakeWorkspace) JobsRunNow(req Request) Response {
 		return Response{StatusCode: 404}
 	}
 
+	// run-now is idempotent: the same token returns the existing run, and the
+	// token stays reserved once that run is deleted, so reuse errors. Only
+	// non-empty tokens are recorded, so a request without one falls through.
+	// https://docs.databricks.com/api/workspace/jobs/runnow
+	if existing, ok := s.JobRunsByToken[request.IdempotencyToken]; ok {
+		if _, alive := s.JobRuns[existing]; alive {
+			return Response{Body: jobs.RunNowResponse{RunId: existing}}
+		}
+		return Response{
+			StatusCode: 400,
+			Body:       fmt.Sprintf("idempotency_token %q was used for run %d, which has been deleted", request.IdempotencyToken, existing),
+		}
+	}
+
 	runId := nextID()
 	runName := "run-name"
 	if job.Settings != nil && job.Settings.Name != "" {
@@ -418,6 +432,10 @@ func (s *FakeWorkspace) JobsRunNow(req Request) Response {
 		Tasks:                tasks,
 		JobParameters:        runJobParameters(job.Settings, request.JobParameters),
 		OverridingParameters: runOverridingParameters(request),
+	}
+
+	if request.IdempotencyToken != "" {
+		s.JobRunsByToken[request.IdempotencyToken] = runId
 	}
 
 	return Response{Body: jobs.RunNowResponse{RunId: runId}}
@@ -922,6 +940,9 @@ func (s *FakeWorkspace) JobsDeleteRun(req Request) Response {
 			Body:       fmt.Sprintf("request parsing error: %s", err),
 		}
 	}
+
+	// The Jobs API keeps an idempotency_token reserved after its run is deleted,
+	// so JobRunsByToken keeps its entry as a tombstone (see JobsRunNow).
 	return MapDelete(s, s.JobRuns, request.RunId)
 }
 

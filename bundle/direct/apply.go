@@ -51,6 +51,15 @@ func (d *DeploymentUnit) Deploy(ctx context.Context, db *dstate.DeploymentState,
 }
 
 func (d *DeploymentUnit) Create(ctx context.Context, db *dstate.DeploymentState, newState any) error {
+	// A leftover state id means the tracked remote is gone and the plan turned
+	// recreate into create; Recreate drops the state entry before calling this, so
+	// on that path the prior id is empty. See dresources.CreateIdentity.
+	ctx = dresources.WithCreateIdentity(ctx, dresources.CreateIdentity{
+		Deployment:  d.DeploymentRoot,
+		ResourceKey: d.ResourceKey,
+		PriorID:     db.GetResourceID(d.ResourceKey),
+	})
+
 	var newID string
 	var remoteState any
 	_, err := retryWith(ctx, func(err error) bool {

@@ -1,0 +1,32 @@
+cleanup() {
+    trace $CLI bundle destroy --auto-approve
+    rm -f out.requests.txt
+}
+trap cleanup EXIT
+
+STATE=.databricks/bundle/default/resources.json
+
+title "initial deploy triggers the run"
+trace $CLI bundle deploy
+trace read_id.py my_run
+
+title "retry after a lost run id (deploy crashed before the id was recorded)"
+# Simulates a deploy that fired run-now but crashed before saving the run id.
+# job_id, and with it the idempotency token, is unchanged, so the retried run-now
+# dedupes onto the existing run: the deploy below reports [MY_RUN_ID] again
+# instead of a second run.
+jq 'del(.state["resources.job_runs.my_run"])' "$STATE" > "$STATE.new"
+mv "$STATE.new" "$STATE"
+trace $CLI bundle plan -o json | jq '.plan["resources.job_runs.my_run"]'
+trace $CLI bundle deploy
+
+title "retry after the run id was recorded"
+# The run id is still in state, so the retry is a no-op: no second run-now.
+trace $CLI bundle plan -o json | jq '.plan["resources.job_runs.my_run"].action // "none"'
+trace $CLI bundle deploy
+
+title "run-now was issued exactly twice, both with the same token"
+# The initial deploy and the lost-id retry. The second deduped, so state still
+# holds the run the first deploy triggered.
+trace print_requests.py //jobs/run-now
+trace read_id.py my_run

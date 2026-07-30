@@ -1,0 +1,36 @@
+cleanup() {
+    trace $CLI bundle destroy --auto-approve
+    rm -f out.requests.txt
+}
+trap cleanup EXIT
+
+# A run is immutable history that recreate and destroy leave in place, so its
+# idempotency token stays live and keeps deduping.
+
+title "deploy with env=dev triggers the first run"
+trace $CLI bundle deploy
+trace read_id.py my_run
+
+title "flip env dev -> prod: the config changed, so a fresh, different run is triggered"
+trace update_file.py databricks.yml "env: dev" "env: prod"
+trace $CLI bundle deploy
+trace read_id.py my_run
+
+title "flip env prod -> dev: dedupes back to the original dev run"
+# The dev->prod recreate left the original dev run in place, so its token is
+# still live: flipping back re-issues run-now with that token and dedupes onto
+# that run, reported below as [MY_RUN_ID] rather than a third run.
+trace update_file.py databricks.yml "env: prod" "env: dev"
+trace $CLI bundle deploy
+
+title "destroy removes the resource from state but leaves the run in place"
+trace $CLI bundle destroy --auto-approve
+
+title "redeploy after destroy triggers a fresh run"
+# The job is recreated with a new id, so the run config, and with it the token,
+# differs from the destroyed deployment's.
+trace $CLI bundle deploy
+trace read_id.py my_run
+
+title "no run was ever deleted"
+trace print_requests.py --keep //jobs/runs/delete

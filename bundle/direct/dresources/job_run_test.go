@@ -2,6 +2,7 @@ package dresources
 
 import (
 	"context"
+	"encoding/json"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -12,6 +13,89 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+// testIdentity is what the framework attaches on a first create.
+var testIdentity = CreateIdentity{
+	Deployment:  "/Workspace/Users/me/.bundle/mybundle/default",
+	ResourceKey: "resources.job_runs.nightly",
+}
+
+func tokenFor(t *testing.T, identity CreateIdentity, state *JobRunState) string {
+	t.Helper()
+	token, err := idempotencyToken(identity, state)
+	require.NoError(t, err)
+	return token
+}
+
+func TestIdempotencyTokenIsStableHex(t *testing.T) {
+	run := jobs.RunNow{JobId: 123, JobParameters: map[string]string{"env": "prod"}}
+
+	got := tokenFor(t, testIdentity, &JobRunState{RunNow: run})
+
+	// hex SHA-256 is always 64 lowercase hex chars (the Jobs API maximum).
+	assert.Regexp(t, "^[0-9a-f]{64}$", got)
+
+	// Deterministic: the same config yields the same token, so a retry dedupes.
+	assert.Equal(t, got, tokenFor(t, testIdentity, &JobRunState{RunNow: run}))
+}
+
+func TestIdempotencyTokenIgnoresPresetToken(t *testing.T) {
+	base := tokenFor(t, testIdentity, &JobRunState{RunNow: jobs.RunNow{JobId: 123}})
+	preset := tokenFor(t, testIdentity, &JobRunState{RunNow: jobs.RunNow{JobId: 123, IdempotencyToken: "user-supplied"}})
+
+	// The token is cleared before hashing, so a preset value cannot change it.
+	assert.Equal(t, base, preset)
+}
+
+func TestIdempotencyTokenChangesWithConfig(t *testing.T) {
+	dev := tokenFor(t, testIdentity, &JobRunState{RunNow: jobs.RunNow{JobId: 123, JobParameters: map[string]string{"env": "dev"}}})
+	prod := tokenFor(t, testIdentity, &JobRunState{RunNow: jobs.RunNow{JobId: 123, JobParameters: map[string]string{"env": "prod"}}})
+	otherJob := tokenFor(t, testIdentity, &JobRunState{RunNow: jobs.RunNow{JobId: 456}})
+
+	assert.NotEqual(t, dev, prod)     // different params --> different token
+	assert.NotEqual(t, dev, otherJob) // different job_id --> different token
+}
+
+func TestIdempotencyTokenChangesWithRerunToken(t *testing.T) {
+	run := jobs.RunNow{JobId: 123}
+
+	base := tokenFor(t, testIdentity, &JobRunState{RunNow: run})
+	bumped := tokenFor(t, testIdentity, &JobRunState{RunNow: run, RerunToken: "v2"})
+	bumpedAgain := tokenFor(t, testIdentity, &JobRunState{RunNow: run, RerunToken: "v2"})
+
+	assert.NotEqual(t, base, bumped)     // changing rerun_token forces a new run
+	assert.Equal(t, bumped, bumpedAgain) // the same rerun_token value stays stable
+}
+
+func TestIdempotencyTokenChangesWithIdentity(t *testing.T) {
+	state := &JobRunState{RunNow: jobs.RunNow{JobId: 123}}
+
+	base := tokenFor(t, testIdentity, state)
+
+	otherKey := testIdentity
+	otherKey.ResourceKey = "resources.job_runs.other"
+	otherDeployment := testIdentity
+	otherDeployment.Deployment = "/Workspace/Users/me/.bundle/mybundle/prod"
+
+	// The identity keeps identical config apart across resource keys and across
+	// deployments sharing a workspace.
+	assert.NotEqual(t, base, tokenFor(t, otherKey, state))
+	assert.NotEqual(t, base, tokenFor(t, otherDeployment, state))
+}
+
+func TestIdempotencyTokenRotatesWithPriorID(t *testing.T) {
+	state := &JobRunState{RunNow: jobs.RunNow{JobId: 123}}
+	recreate := testIdentity
+	recreate.PriorID = "555"
+
+	base := tokenFor(t, testIdentity, state)
+	rotated := tokenFor(t, recreate, state)
+
+	// Re-creating a vanished run rotates the token off the tombstoned one...
+	assert.NotEqual(t, base, rotated)
+	// ...but stays deterministic so a retry dedupes onto the fresh run.
+	assert.Equal(t, rotated, tokenFor(t, recreate, state))
+}
 
 // jobRunClientFor returns a client talking to server. Call it after the test
 // registers its own handlers: first registration wins, so the defaults added here
@@ -26,6 +110,77 @@ func jobRunClientFor(t *testing.T, server *testserver.Server) *databricks.Worksp
 	})
 	require.NoError(t, err)
 	return client
+}
+
+// fakeRunNow models the run-now deduplication the Jobs API does: a token already
+// spent on a run returns that same run instead of starting a new one.
+type fakeRunNow struct {
+	// spent maps an already-used idempotency token to the run it triggered. It is
+	// fixed at construction, so the handler reads it without locking.
+	spent map[string]int64
+
+	// nextRunID is the id given to the next run this fake starts.
+	nextRunID atomic.Int64
+
+	// calls counts run-now requests, so a test can tell a dedupe from a second
+	// trigger.
+	calls atomic.Int64
+}
+
+func (f *fakeRunNow) client(t *testing.T) *databricks.WorkspaceClient {
+	t.Helper()
+	server := testserver.New(t)
+	server.Handle("POST", "/api/2.2/jobs/run-now", func(req testserver.Request) any {
+		var body jobs.RunNow
+		require.NoError(t, json.Unmarshal(req.Body, &body))
+		f.calls.Add(1)
+
+		if runID, ok := f.spent[body.IdempotencyToken]; ok {
+			return jobs.RunNowResponse{RunId: runID}
+		}
+		return jobs.RunNowResponse{RunId: f.nextRunID.Add(1)}
+	})
+	return jobRunClientFor(t, server)
+}
+
+func createTestRun(t *testing.T, fake *fakeRunNow, state *JobRunState) (string, error) {
+	t.Helper()
+	ctx := WithCreateIdentity(t.Context(), testIdentity)
+	id, _, err := (&ResourceJobRun{}).New(fake.client(t)).DoCreate(ctx, state)
+	return id, err
+}
+
+func TestJobRunCreateRequiresIdentity(t *testing.T) {
+	r := (&ResourceJobRun{}).New((&fakeRunNow{}).client(t))
+
+	// The framework always sets one, so its absence is a wiring bug and errors.
+	_, _, err := r.DoCreate(t.Context(), &JobRunState{RunNow: jobs.RunNow{JobId: 123}})
+	require.ErrorContains(t, err, "without a create identity")
+}
+
+func TestJobRunCreateStartsAFreshRun(t *testing.T) {
+	fake := &fakeRunNow{}
+
+	id, err := createTestRun(t, fake, &JobRunState{RunNow: jobs.RunNow{JobId: 456}})
+
+	// No token was spent, so run-now starts a run.
+	require.NoError(t, err)
+	assert.Equal(t, "1", id)
+	assert.Equal(t, int64(1), fake.calls.Load())
+}
+
+func TestJobRunCreateRejoinsTheRunItAlreadyTriggered(t *testing.T) {
+	state := &JobRunState{RunNow: jobs.RunNow{JobId: 456}}
+	const triggered = int64(111)
+	fake := &fakeRunNow{spent: map[string]int64{tokenFor(t, testIdentity, state): triggered}}
+
+	id, err := createTestRun(t, fake, state)
+
+	// A deploy that crashed before recording the id rejoins its own run on retry
+	// instead of triggering a second one.
+	require.NoError(t, err)
+	assert.Equal(t, "111", id)
+	assert.Equal(t, int64(1), fake.calls.Load())
 }
 
 // jobRunServer returns a client whose runs/get is the given handler, so a wait can
@@ -255,68 +410,19 @@ func TestJobRunWaitPollsUntilTerminal(t *testing.T) {
 	assert.Equal(t, int32(3), gets.Load(), "expected the wait to poll past both RUNNING reads")
 }
 
-// jobRunDeletion records what the fake workspace saw while a run was deleted.
-type jobRunDeletion struct {
-	cancelled       atomic.Bool
-	settled         atomic.Bool
-	settledAtDelete atomic.Bool
-}
-
-// jobRunDeleteClient returns a client for a run in the given state, whose cancel
-// settles one poll late the way the API's asynchronous cancellation does.
-func jobRunDeleteClient(t *testing.T, state *jobs.RunState) (*databricks.WorkspaceClient, *jobRunDeletion) {
-	t.Helper()
-	var deletion jobRunDeletion
-	cancelled := &jobs.RunState{
-		LifeCycleState: jobs.RunLifeCycleStateTerminated,
-		ResultState:    jobs.RunResultStateCanceled,
+// The token is only worth deriving if it stays usable, so a run must survive
+// destroy and recreate whatever state it is in: deleting it reserves its token
+// against any later run, and cancelling it settles it on CANCELED, which no
+// deploy that dedupes onto it could ever complete.
+func TestJobRunDeleteTouchesNothing(t *testing.T) {
+	server := testserver.New(t)
+	for _, path := range []string{"/api/2.2/jobs/runs/delete", "/api/2.2/jobs/runs/cancel"} {
+		server.Handle("POST", path, func(req testserver.Request) any {
+			assert.Fail(t, "DoDelete called "+path)
+			return testserver.Response{}
+		})
 	}
 
-	server := testserver.New(t)
-	server.Handle("GET", "/api/2.2/jobs/runs/get", func(req testserver.Request) any {
-		current := state
-		switch {
-		case deletion.settled.Load():
-			current = cancelled
-		case deletion.cancelled.Load():
-			// Report the run's old state once more, then settle on the next poll.
-			deletion.settled.Store(true)
-		}
-		return jobs.Run{RunId: 123, JobId: 456, State: current}
-	})
-	server.Handle("POST", "/api/2.2/jobs/runs/cancel", func(req testserver.Request) any {
-		deletion.cancelled.Store(true)
-		return testserver.Response{}
-	})
-	server.Handle("POST", "/api/2.2/jobs/runs/delete", func(req testserver.Request) any {
-		deletion.settledAtDelete.Store(deletion.settled.Load())
-		return testserver.Response{}
-	})
-	return jobRunClientFor(t, server), &deletion
-}
-
-func deleteTestRun(t *testing.T, client *databricks.WorkspaceClient) error {
-	t.Helper()
-	return (&ResourceJobRun{}).New(client).DoDelete(t.Context(), "123", &JobRunState{})
-}
-
-func TestJobRunDeleteCancelsUnfinishedRun(t *testing.T) {
-	// An interrupted wait leaves the run going, and jobs/runs/delete rejects it.
-	client, deletion := jobRunDeleteClient(t, &jobs.RunState{LifeCycleState: jobs.RunLifeCycleStateRunning})
-
-	require.NoError(t, deleteTestRun(t, client))
-
-	assert.True(t, deletion.cancelled.Load(), "expected the run to be cancelled")
-	assert.True(t, deletion.settledAtDelete.Load(), "expected the delete to wait for the cancellation to settle")
-}
-
-func TestJobRunDeleteLeavesFinishedRunAlone(t *testing.T) {
-	client, deletion := jobRunDeleteClient(t, &jobs.RunState{
-		LifeCycleState: jobs.RunLifeCycleStateTerminated,
-		ResultState:    jobs.RunResultStateSuccess,
-	})
-
-	require.NoError(t, deleteTestRun(t, client))
-
-	assert.False(t, deletion.cancelled.Load(), "a run that already finished has nothing to cancel")
+	r := (&ResourceJobRun{}).New(jobRunClientFor(t, server))
+	require.NoError(t, r.DoDelete(t.Context(), "123", &JobRunState{}))
 }

@@ -1,0 +1,23 @@
+cleanup() {
+    trace $CLI bundle destroy --auto-approve
+    rm -f out.requests.txt
+}
+trap cleanup EXIT
+
+title "initial deploy triggers the run"
+trace $CLI bundle deploy
+original=$(read_id.py my_run)
+
+title "delete the run out-of-band, tombstoning its idempotency token"
+# Simulates the workspace garbage-collecting run history: the run now 404s and
+# its token stays reserved, so the Jobs API errors on reuse.
+trace $CLI jobs delete-run "$original"
+
+title "redeploy re-triggers a fresh run instead of replaying the tombstoned token"
+# The planner sees the run gone and re-creates it, folding the prior run id into
+# the token so run-now starts a new run, reported below as [MY_RUN_ID_2].
+trace $CLI bundle deploy
+trace read_id.py my_run
+
+title "run-now was issued twice, with a different token each time"
+trace print_requests.py //jobs/run-now

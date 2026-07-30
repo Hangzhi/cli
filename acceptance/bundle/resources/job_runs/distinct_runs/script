@@ -1,0 +1,19 @@
+cleanup() {
+    trace $CLI bundle destroy --auto-approve
+    rm -f out.requests.txt
+}
+trap cleanup EXIT
+
+title "deploy triggers a separate run for each resource"
+# The two runs deploy concurrently onto one stream, so their progress lines
+# interleave in either order; drop them and read each resource's run id from
+# state instead.
+trace $CLI bundle deploy 2>&1 | grep -v '^job run '
+trace read_id.py my_run_a
+trace read_id.py my_run_b
+
+title "two run-now requests were made, one per resource"
+# The resource key is part of each token, so identical config still gets distinct
+# tokens, numbered [0] and [1] below. The two bodies are otherwise identical, so
+# the recorded order does not matter.
+trace print_requests.py //jobs/run-now

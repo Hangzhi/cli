@@ -1,0 +1,23 @@
+cleanup() {
+    trace $CLI bundle destroy --auto-approve
+    rm -f out.requests.txt
+}
+trap cleanup EXIT
+
+title "deploy triggers the first run"
+trace $CLI bundle deploy
+trace read_id.py my_run
+
+title "redeploy with identical config is a no-op: the run is reused, no new run-now"
+# rerun_token is unchanged, so the token is unchanged and the planner skips the run.
+trace $CLI bundle plan -o json | jq '.plan["resources.job_runs.my_run"].action // "none"'
+trace $CLI bundle deploy
+
+title "bump rerun_token v1 -> v2: the config changed, so a fresh, different run is triggered"
+trace update_file.py databricks.yml "rerun_token: v1" "rerun_token: v2"
+trace $CLI bundle deploy
+trace read_id.py my_run
+
+title "run-now was issued exactly twice (initial + bump); rerun_token itself is never sent to the API"
+# rerun_token stays local: it only feeds the masked idempotency_token.
+trace print_requests.py //jobs/run-now

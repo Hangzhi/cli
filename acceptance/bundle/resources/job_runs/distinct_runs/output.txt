@@ -1,0 +1,43 @@
+
+=== deploy triggers a separate run for each resource
+>>> [CLI] bundle deploy
+Uploading bundle files to /Workspace/Users/[USERNAME]/.bundle/job-runs-distinct-runs/default/files...
+Deploying resources...
+Updating deployment state...
+Deployment complete!
+
+>>> read_id.py my_run_a
+[MY_RUN_A_ID]
+
+>>> read_id.py my_run_b
+[MY_RUN_B_ID]
+
+=== two run-now requests were made, one per resource
+>>> print_requests.py //jobs/run-now
+{
+  "method": "POST",
+  "path": "/api/2.2/jobs/run-now",
+  "body": {
+    "idempotency_token": "[IDEMPOTENCY_TOKEN][0]",
+    "job_id": [NUMID]
+  }
+}
+{
+  "method": "POST",
+  "path": "/api/2.2/jobs/run-now",
+  "body": {
+    "idempotency_token": "[IDEMPOTENCY_TOKEN][1]",
+    "job_id": [NUMID]
+  }
+}
+
+>>> [CLI] bundle destroy --auto-approve
+The following resources will be deleted:
+  delete resources.job_runs.my_run_a
+  delete resources.job_runs.my_run_b
+  delete resources.jobs.my_job
+
+All files and directories at the following location will be deleted: /Workspace/Users/[USERNAME]/.bundle/job-runs-distinct-runs/default
+
+Deleting files...
+Destroy complete!

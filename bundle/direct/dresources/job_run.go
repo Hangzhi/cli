@@ -3,6 +3,9 @@ package dresources
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -26,6 +29,10 @@ const jobRunTimeout = 24 * time.Hour
 // JobRunState is what we persist for a triggered run: the RunNow request.
 type JobRunState struct {
 	jobs.RunNow
+
+	// RerunToken folds into the idempotency token, so changing it recreates the
+	// run. Bundle-only, never sent to the API.
+	RerunToken string `json:"rerun_token,omitempty"`
 }
 
 func (s *JobRunState) UnmarshalJSON(b []byte) error {
@@ -37,9 +44,13 @@ func (s JobRunState) MarshalJSON() ([]byte, error) {
 }
 
 // JobRunRemote embeds RunNow so every StateType path is a valid RemoteType path
-// (see TestRemoteSuperset), plus the run's output-only fields for a faithful view.
+// (see TestRemoteSuperset), plus the run's output-only fields.
 type JobRunRemote struct {
 	jobs.RunNow
+
+	// RerunToken is bundle-only. GetRun never reports it, so it stays empty here
+	// and root ignore_remote_changes hides the drift against state.
+	RerunToken string `json:"rerun_token,omitempty"`
 
 	RunId      int64          `json:"run_id,omitempty"`
 	RunName    string         `json:"run_name,omitempty"`
@@ -70,7 +81,8 @@ func (*ResourceJobRun) New(client *databricks.WorkspaceClient) *ResourceJobRun {
 
 func (*ResourceJobRun) PrepareState(input *resources.JobRun) *JobRunState {
 	return &JobRunState{
-		RunNow: input.RunNow,
+		RunNow:     input.RunNow,
+		RerunToken: input.RerunToken,
 	}
 }
 
@@ -101,14 +113,15 @@ func makeJobRunRemote(run *jobs.Run) *JobRunRemote {
 			PythonParams:      overriding.PythonParams,
 			SparkSubmitParams: overriding.SparkSubmitParams,
 			SqlParams:         overriding.SqlParams,
-			// Request-only fields GetRun never reports; listed so exhaustruct
-			// flags any new SDK field.
+			// Request-only fields, listed so exhaustruct flags any new SDK field.
 			IdempotencyToken:  "",
 			Only:              nil,
 			PerformanceTarget: "",
 			Queue:             nil,
 			ForceSendFields:   nil,
 		},
+		// Bundle-only; see its doc comment.
+		RerunToken: "",
 		RunId:      run.RunId,
 		RunName:    run.RunName,
 		State:      run.State,
@@ -118,14 +131,14 @@ func makeJobRunRemote(run *jobs.Run) *JobRunRemote {
 }
 
 // DoRead returns the run as GetRun reports it; a 404 lets the planner
-// re-trigger. Root ignore_remote_changes suppresses all remote drift, so a run
-// is recreated only on a local config change.
+// re-trigger. Root ignore_remote_changes suppresses remote drift, so a local
+// config change is what recreates a run.
 func (r *ResourceJobRun) DoRead(ctx context.Context, id string) (*JobRunRemote, error) {
 	runID, err := parseRunID(id)
 	if err != nil {
 		return nil, err
 	}
-	// var + field set (not a literal) avoids listing GetRunRequest's other fields.
+	// Assigned through a var to satisfy exhaustruct without listing every field.
 	var req jobs.GetRunRequest
 	req.RunId = runID
 	run, err := r.client.Jobs.GetRun(ctx, req)
@@ -135,19 +148,39 @@ func (r *ResourceJobRun) DoRead(ctx context.Context, id string) (*JobRunRemote, 
 	return makeJobRunRemote(run), nil
 }
 
-// RemapState extracts the embedded RunNow as the state used for diffing.
+// RemapState maps remote into the state shape for diffing. RerunToken is empty
+// in remote; root ignore_remote_changes hides that drift.
 func (*ResourceJobRun) RemapState(remote *JobRunRemote) *JobRunState {
-	return &JobRunState{RunNow: remote.RunNow}
+	return &JobRunState{
+		RunNow:     remote.RunNow,
+		RerunToken: remote.RerunToken,
+	}
 }
 
 func (r *ResourceJobRun) DoCreate(ctx context.Context, config *JobRunState) (string, *JobRunRemote, error) {
-	// RunNow returns only the new run id, so we return a nil remote and let the
-	// framework read it back via DoRead.
-	wait, err := r.client.Jobs.RunNow(ctx, config.RunNow)
+	// The framework always attaches an identity on create, so its absence is a
+	// wiring bug rather than a user error.
+	identity, ok := GetCreateIdentity(ctx)
+	if !ok {
+		return "", nil, errors.New("internal error: job_run created without a create identity")
+	}
+	token, err := idempotencyToken(identity, config)
 	if err != nil {
 		return "", nil, err
 	}
-	return strconv.FormatInt(wait.RunId, 10), nil, nil
+
+	// Copy so the token reaches the API and stays out of state. The token makes a
+	// deploy that fired run-now and then crashed before recording the id rejoin
+	// that same run on retry, instead of triggering a second one.
+	req := config.RunNow
+	req.IdempotencyToken = token
+	triggered, err := r.client.Jobs.RunNow(ctx, req)
+	if err != nil {
+		return "", nil, fmt.Errorf("triggering a run of job %d: %w", req.JobId, err)
+	}
+	// RunNow returns only the run id, so return a nil remote and let the framework
+	// read it back via DoRead.
+	return strconv.FormatInt(triggered.RunId, 10), nil, nil
 }
 
 // WaitAfterCreate blocks until the run finishes, so a resource referencing its
@@ -310,41 +343,15 @@ func reportRunLine(ctx context.Context, runID int64, msg string) {
 	}
 }
 
-// DoUpdate is intentionally not implemented: a run can't be modified in place,
-// so any change recreates it (delete + a fresh RunNow).
+// DoUpdate is intentionally not implemented: a run is immutable, so any config
+// change recreates the resource as a fresh RunNow.
 
-// DoDelete deletes the run via jobs/runs/delete, on both destroy and the
-// recreate path. The API rejects a still-active run, which an interrupted wait
-// leaves behind, so cancel it first.
-func (r *ResourceJobRun) DoDelete(ctx context.Context, id string, _ *JobRunState) error {
-	runID, err := parseRunID(id)
-	if err != nil {
-		return err
-	}
-	remote, err := r.DoRead(ctx, id)
-	if err != nil {
-		return err
-	}
-	if !runIsTerminal(remote.State.LifeCycleState) {
-		err = r.cancelRun(ctx, runID)
-		if err != nil {
-			return err
-		}
-	}
-	return r.client.Jobs.DeleteRunByRunId(ctx, runID)
-}
-
-// cancelRun cancels a run and waits for it to settle. Cancellation is
-// asynchronous, so a delete issued right after would still be rejected.
-func (r *ResourceJobRun) cancelRun(ctx context.Context, runID int64) error {
-	waiter, err := r.client.Jobs.CancelRun(ctx, jobs.CancelRun{RunId: runID})
-	if err != nil {
-		return fmt.Errorf("cancelling run %d before deleting it: %w", runID, err)
-	}
-	_, err = waiter.Get()
-	if err != nil {
-		return fmt.Errorf("waiting for run %d to be cancelled: %w", runID, err)
-	}
+// DoDelete is a noop: a run is immutable history, so destroy and recreate leave
+// it in place. That also keeps its idempotency_token usable, which the Jobs API
+// rejects once the run it triggered is deleted. There is nothing to cancel
+// either: a run whose wait was interrupted keeps going, and the error that ended
+// the wait links its run page.
+func (*ResourceJobRun) DoDelete(_ context.Context, _ string, _ *JobRunState) error {
 	return nil
 }
 
@@ -354,4 +361,30 @@ func parseRunID(id string) (int64, error) {
 		return 0, fmt.Errorf("internal error: run id is not integer: %q: %w", id, err)
 	}
 	return result, nil
+}
+
+// idempotencyToken hashes the create identity and the run config into a hex
+// SHA-256 (64 chars, the Jobs API maximum). It is stable, so a retried create
+// dedupes onto the same run; it changes with the config, so an edited run (or a
+// bumped rerun_token) starts a new one; and the identity keeps identical configs
+// apart across resource keys and deployments.
+func idempotencyToken(identity CreateIdentity, state *JobRunState) (string, error) {
+	toHash := *state
+	// The token itself is not part of the identity being hashed.
+	toHash.IdempotencyToken = ""
+	canonical, err := json.Marshal(toHash)
+	if err != nil {
+		return "", err
+	}
+
+	h := sha256.New()
+	// NUL separators keep adjacent parts from colliding on a shifted boundary.
+	h.Write([]byte(identity.Deployment))
+	h.Write([]byte{0})
+	h.Write([]byte(identity.ResourceKey))
+	h.Write([]byte{0})
+	h.Write([]byte(identity.PriorID))
+	h.Write([]byte{0})
+	h.Write(canonical)
+	return hex.EncodeToString(h.Sum(nil)), nil
 }

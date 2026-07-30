@@ -1,0 +1,14 @@
+
+=== unsupported job_runs configuration is rejected before deploy
+>>> [CLI] bundle validate
+Error: idempotency_token is computed automatically and must not be set in bundle configuration; set `rerun_token` to force a new run
+  at resources.job_runs.bad_token.idempotency_token
+  in databricks.yml:20:26
+
+Name: job-runs-validate
+Target: default
+Workspace:
+  User: [USERNAME]
+  Path: /Workspace/Users/[USERNAME]/.bundle/job-runs-validate/default
+
+Found 1 error

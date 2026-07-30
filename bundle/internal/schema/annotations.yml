@@ -969,7 +969,9 @@ resources:
       "description": |-
         The job run definitions for the bundle, where each key is the name of the job run. Each job run triggers a run of an existing job as part of bundle deployment.
 
-        The deployment waits for the run to finish and fails if it does not succeed, so other resources can reference the run's outcome, for example `${resources.job_runs.<name>.state.result_state}`. A run that did not succeed is still recorded, so an unchanged configuration is not run again.
+        The deployment waits for the run to finish and fails if it does not succeed, so other resources can reference the run's outcome, for example `${resources.job_runs.<name>.state.result_state}`. A run that did not succeed is still recorded, so change `rerun_token` to try the same configuration again.
+
+        A run is triggered once per configuration and is then tracked by its id. If the workspace no longer has that run, which happens once it ages out of run history after about 60 days, the next deployment triggers a fresh run of the same configuration. Avoid `job_runs` for a job that must run exactly once ever.
       "$fields":
         "lifecycle":
           "description": |-
@@ -977,6 +979,9 @@ resources:
         "python_named_params":
           "description": |-
             PLACEHOLDER
+        "rerun_token":
+          "description": |-
+            An arbitrary token that forces a new run when its value changes. Leave it unset for normal deploys; change it to re-run a configuration that already ran. Each distinct value maps to one run for about 60 days, so restoring a previous value within that window rejoins the run it originally triggered instead of starting a new one.
     "jobs":
       "description": |-
         The job definitions for the bundle, where each key is the name of the job.

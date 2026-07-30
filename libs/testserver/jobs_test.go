@@ -104,6 +104,36 @@ func runNow(t *testing.T, workspace *FakeWorkspace, request jobs.RunNow) Respons
 	return workspace.JobsRunNow(Request{Body: body})
 }
 
+// An idempotency_token stays reserved after its run is deleted, so a later reuse
+// errors. This is why job_runs' DoDelete is a noop: keeping the run keeps its
+// deterministic token usable for re-running the same config.
+func TestJobsRunNow_IdempotencyTokenTombstonedAfterDelete(t *testing.T) {
+	workspace := NewFakeWorkspace("http://test", "dbapi123")
+	jobID := createJob(t, workspace)
+
+	const token = "stable-token"
+
+	first := runNow(t, workspace, jobs.RunNow{JobId: jobID, IdempotencyToken: token})
+	require.Equal(t, 0, first.StatusCode)
+	runID := first.Body.(jobs.RunNowResponse).RunId
+	require.NotZero(t, runID)
+
+	// A retry with the same token dedupes onto the existing run.
+	second := runNow(t, workspace, jobs.RunNow{JobId: jobID, IdempotencyToken: token})
+	require.Equal(t, 0, second.StatusCode)
+	assert.Equal(t, runID, second.Body.(jobs.RunNowResponse).RunId)
+
+	body, err := json.Marshal(jobs.DeleteRun{RunId: runID})
+	require.NoError(t, err)
+	del := workspace.JobsDeleteRun(Request{Body: body})
+	require.Equal(t, 0, del.StatusCode)
+
+	// The token stays reserved after the delete, so reuse errors.
+	third := runNow(t, workspace, jobs.RunNow{JobId: jobID, IdempotencyToken: token})
+	assert.Equal(t, 400, third.StatusCode)
+	assert.Contains(t, third.Body.(string), "has been deleted")
+}
+
 func terminatedTask(taskKey string, result jobs.RunResultState) jobs.RunTask {
 	return jobs.RunTask{
 		TaskKey: taskKey,
